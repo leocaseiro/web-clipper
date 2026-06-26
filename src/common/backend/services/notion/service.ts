@@ -12,6 +12,25 @@ const PAGE = 'page';
 const COLLECTION_VIEW_PAGE = 'collection_view_page';
 const origin = 'https://www.notion.so/';
 
+/**
+ * Unwrap a Notion record to its underlying data.
+ *
+ * Notion changed its record envelope: records used to be `{ role, value: <data> }`
+ * (read via `record.value`), but are now double-wrapped as
+ * `{ value: { value: <data>, role } }`. This reads the data from either shape so
+ * the clipper keeps working across the change.
+ */
+function notionRecordValue(record: any): any {
+  if (!record || typeof record !== 'object') {
+    return undefined;
+  }
+  const inner = record.value;
+  if (inner && typeof inner === 'object' && 'value' in inner && 'role' in inner) {
+    return inner.value;
+  }
+  return inner;
+}
+
 export default class NotionDocumentService implements DocumentService {
   private request: AxiosInstance;
   private repositories: NotionRepository[];
@@ -61,8 +80,13 @@ export default class NotionDocumentService implements DocumentService {
       this.userContent = await this.getUserContent();
     }
     const user = this.userContent.recordMap.notion_user;
-    const userInfo = Object.values(user)[0];
-    const { email, profile_photo, name } = userInfo.value;
+    const value = notionRecordValue(Object.values(user)[0]);
+    if (!value) {
+      throw new Error(
+        'Notion: could not read your profile. Please make sure you are logged into notion.so.'
+      );
+    }
+    const { email, profile_photo, name } = value;
     return {
       name,
       avatar: profile_photo,
@@ -92,41 +116,23 @@ export default class NotionDocumentService implements DocumentService {
   };
 
   getSpaces = async (userId: string) => {
-    const response = await this.requestWithCookie.post<{
-      users: {
-        [id: string]: {
-          user_root: {
-            [id: string]: {
-              value: {
-                space_view_pointers: [
-                  {
-                    id: string;
-                    table: string;
-                    spaceId: string;
-                  }
-                ]
-              }
-            };
-          }
-          space: any;
-        };
-      };
-    }>('/api/v3/getSpacesInitial');
-    return response.data.users[userId].user_root[userId].value.space_view_pointers;
+    const response = await this.requestWithCookie.post<any>('/api/v3/getSpacesInitial');
+    const userRoot = notionRecordValue(response.data?.users?.[userId]?.user_root?.[userId]);
+    const pointers = userRoot?.space_view_pointers;
+    if (!Array.isArray(pointers) || pointers.length === 0) {
+      throw new Error(
+        'Notion: no spaces found for your account (could not read space_view_pointers).'
+      );
+    }
+    return pointers as Array<{ id: string; table: string; spaceId: string }>;
   };
 
   getSpaceName = async (spaceId: string) => {
-    const response = await this.requestWithCookie.post<{
-      results: [
-        {
-          name: string;
-        }
-      ]
-    }>('api/v3/getPublicSpaceData', {
+    const response = await this.requestWithCookie.post<any>('api/v3/getPublicSpaceData', {
       spaceIds: [spaceId],
-      type: 'space-ids'
+      type: 'space-ids',
     });
-    return response.data.results[0].name;
+    return response.data?.results?.[0]?.name ?? 'Notion';
   }
 
   createDocument = async ({
@@ -193,7 +199,7 @@ export default class NotionDocumentService implements DocumentService {
     const requestId = generateUuid();
     const inner_requestId = generateUuid();
     const parentId = repository.id;
-    const userId = Object.values(this.userContent.recordMap.notion_user)[0].value.id;
+    const userId = notionRecordValue(Object.values(this.userContent.recordMap.notion_user)[0])?.id;
     const time = new Date().getDate();
     let operations;
     if (repository.pageType === PAGE) {
@@ -360,7 +366,10 @@ export default class NotionDocumentService implements DocumentService {
 
     return pages
       .map((pageId): NotionRepository | null => {
-        const value = response.data.recordMap.block[pageId]!.value;
+        const value = notionRecordValue(response.data.recordMap.block[pageId]);
+        if (!value) {
+          return null;
+        }
         if (value.type === PAGE && !!value.properties && !!value.properties.title) {
           return {
             id: value.id,
@@ -371,17 +380,16 @@ export default class NotionDocumentService implements DocumentService {
           };
         }
         const collections = recentPages.recordMap.collection;
+        const collection = collections && notionRecordValue(collections[value.collection_id]);
         if (
           value.type === COLLECTION_VIEW_PAGE &&
           !!value.collection_id &&
-          !!collections &&
-          !!collections[value.collection_id] &&
-          !!collections[value.collection_id].value &&
-          !!collections[value.collection_id].value.name
+          collection &&
+          collection.name
         ) {
           return {
-            id: collections[value.collection_id].value.id,
-            name: collections[value.collection_id].value.name.toString(),
+            id: collection.id,
+            name: collection.name.toString(),
             groupId: spaceId,
             groupName: spaceName,
             pageType: COLLECTION_VIEW_PAGE,
