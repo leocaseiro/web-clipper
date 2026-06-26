@@ -91,8 +91,16 @@ class ExtensionService implements IExtensionService {
       this.localStorageService.get(LOCAL_EXTENSIONS_DISABLED_EXTENSIONS_KEY, '[]')
     ) as string[];
 
+    // Enable the Link tool extension by default so every clip records its
+    // source as `[title](url)`. The id is `web-clipper/link.` (the trailing
+    // dot comes from the extension-id slice; see src/extensions/index.ts and
+    // the matching reference in models/clipper.tsx). Users can still toggle it
+    // off in Preferences -> Extensions.
     this.EnabledAutomaticExtensionIds = JSON.parse(
-      this.localStorageService.get(LOCAL_EXTENSIONS_ENABLE_AUTOMATIC_EXTENSIONS_KEY, '[]')
+      this.localStorageService.get(
+        LOCAL_EXTENSIONS_ENABLE_AUTOMATIC_EXTENSIONS_KEY,
+        '["web-clipper/link."]'
+      )
     ) as string[];
   }
 }
